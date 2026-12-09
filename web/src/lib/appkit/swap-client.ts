@@ -33,7 +33,7 @@ export async function estimateSwap({
   amountIn: string;
   connector?: Connector;
 }): Promise<QuoteResult> {
-  const adapter = await getBrowserAdapter(connector);
+  const adapter = await getBrowserAdapter(connector, SWAP_CHAIN);
   const result = await getAppKit().estimateSwap({
     from: { adapter, chain: SWAP_CHAIN },
     tokenIn,
@@ -68,7 +68,7 @@ export async function executeSwap({
   appFeeRecipient: string;
   connector?: Connector;
 }): Promise<ExecuteResult> {
-  const adapter = await getBrowserAdapter(connector);
+  const adapter = await getBrowserAdapter(connector, SWAP_CHAIN);
 
   const feeConfig =
     appFeeRecipient && appFeeRecipient !== '0x0000000000000000000000000000000000000000'
