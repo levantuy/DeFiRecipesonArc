@@ -254,14 +254,11 @@ Bundling everything into a single contract would make the code hard to control, 
 
 When the Auto-Compounder recipe runs, the logic flows through the contracts in this order:
 
-1. The keeper checks accumulated rewards
+1. The keeper checks claimable rewards for the wallet and skips the run if the amount is zero
 2. The keeper builds an execution request
 3. `SharedExecutorProxy` confirms the session key is still valid
 4. `RecipeGuardrail` confirms the protocol, selector, and slippage are valid
-5. `SharedExecutorProxy` calls Arc Lending to claim the reward
-6. `SharedExecutorProxy` calls App Kit Swap to swap the reward token into USDC
-7. `SharedExecutorProxy` redeposits the USDC into lending
-8. It records/emits an event so the dashboard can show the status
+5. The target call is `claimRewardsForUser(address)` on the configured lending contract
 
 In this example, the user never has to withdraw funds manually or submit a manual transaction. Every step follows the delegation and security-control mechanism.
 

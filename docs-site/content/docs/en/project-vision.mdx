@@ -29,18 +29,22 @@ Eliminate repetitive manual DeFi operations with automated, non-custodial workfl
 
 1. **Security and execution first:** protecting user assets matters more than demo-only features.
 2. **Non-custodial, scoped delegation:** a session key is only valid for a limited time, a limited set of call targets, and a limited spend cap.
-3. **Transparency and simulation:** every recipe publicly documents its execution steps, trigger conditions, and protocols used; the system simulates before activation.
+3. **Transparency and simulation:** the catalog shows the default settings, planned steps, estimated gas per run, and risks. The keeper simulates a scheduled execution before submission.
 4. **Whitelisted protocols only:** call targets and swap routes must be pre-approved.
 
 ## Two official MVP recipes
 
-### USDC Yield Auto-Compounder
+Choose **Preview recipe** on either card to review it before connecting a wallet. Choose **Configure recipe** to set the interval and spending limits. Wallet permissions and activation are handled during setup.
 
-A recipe that deposits USDC into Arc Lending, tracks rewards, claims on a schedule, swaps rewards back to USDC, and redeposits. Expected risk level: low.
+When you select **Activate recipe**, the app checks your permission for the configured keeper. Reusing a permission keeps its current expiry. If registration or renewal is needed, your wallet shows a request for 30 days with your chosen spending limit. DCA may also require a separate USDC token allowance.
 
-### USDC to EURC Recurring DCA
+### USDC lending rewards
 
-A recipe that converts a pre-configured amount of USDC into EURC on a weekly or monthly schedule, enforces a slippage limit, and returns EURC to the user's wallet. Expected risk level: low to medium.
+The keeper checks the rewards available for the wallet’s Arc Lending position. When rewards are available, it prepares a claim on the wallet’s behalf. It skips the run when the claimable balance is zero. The default interval is seven days.
+
+### Recurring EURC purchases
+
+The recipe uses USDC to buy EURC for the wallet on a configurable schedule. The defaults are 5 USDC per purchase, a 50 USDC total budget, and a one-day interval. The exchange rate, route liquidity, wallet balance, and token allowance affect execution.
 
 ## Security model
 

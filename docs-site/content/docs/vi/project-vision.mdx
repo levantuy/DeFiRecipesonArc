@@ -29,18 +29,22 @@ Loại bỏ các thao tác DeFi thủ công lặp lại bằng những quy trìn
 
 1. **Ưu tiên an ninh và thực thi:** bảo vệ tài sản người dùng quan trọng hơn các tính năng trình diễn.
 2. **Phi lưu ký và phân quyền theo phạm vi:** session key chỉ có hiệu lực trong thời gian, đích gọi và giới hạn chi tiêu được cho phép.
-3. **Minh bạch và mô phỏng:** mỗi recipe công khai bước thực thi, điều kiện kích hoạt và protocol được dùng; hệ thống mô phỏng trước khi kích hoạt.
+3. **Minh bạch và mô phỏng:** danh mục hiển thị thông số mặc định, các bước dự kiến, phí gas ước tính mỗi lần chạy và rủi ro. Keeper mô phỏng giao dịch theo lịch trước khi gửi.
 4. **Chỉ dùng protocol trong whitelist:** các đích gọi và swap route phải được phê duyệt trước.
 
 ## Hai recipe MVP chính thức
 
-### USDC Yield Auto-Compounder
+Chọn **Xem trước** trên thẻ để tìm hiểu công thức trước khi kết nối ví. Chọn **Thiết lập công thức** để chỉnh chu kỳ và hạn mức chi tiêu. Việc cấp quyền ví và kích hoạt diễn ra trong bước thiết lập.
 
-Recipe nạp USDC vào Arc Lending, theo dõi phần thưởng, claim theo chu kỳ, đổi phần thưởng về USDC và tái nạp. Mức rủi ro dự kiến: thấp.
+Khi bạn chọn **Kích hoạt công thức**, ứng dụng kiểm tra quyền đã cấp cho keeper theo cấu hình. Quyền được dùng tiếp giữ nguyên ngày hết hạn. Nếu cần đăng ký hoặc gia hạn, ví hiển thị yêu cầu có thời hạn 30 ngày với hạn mức bạn đã chọn. Công thức DCA có thể cần cấp thêm quyền chi tiêu USDC cho hợp đồng xử lý token.
 
-### USDC sang EURC Recurring DCA
+### Nhận thưởng cho vay USDC
 
-Recipe đổi một lượng USDC cấu hình sẵn sang EURC theo lịch tuần hoặc tháng, giới hạn slippage và hoàn trả EURC về ví người dùng. Mức rủi ro dự kiến: thấp đến trung bình.
+Keeper kiểm tra phần thưởng tích lũy của vị thế cho vay trên Arc Lending. Khi có thưởng, keeper chuẩn bị lệnh nhận thay cho ví. Nếu phần thưởng bằng 0, keeper bỏ qua lượt chạy. Chu kỳ mặc định là bảy ngày.
+
+### Mua EURC định kỳ
+
+Công thức dùng USDC để mua EURC và chuyển về ví theo lịch đã chọn. Mặc định mỗi lần mua dùng 5 USDC, tổng ngân sách 50 USDC và chu kỳ một ngày. Kết quả phụ thuộc vào tỷ giá, thanh khoản, số dư ví và hạn mức chi tiêu token.
 
 ## Mô hình an ninh
 

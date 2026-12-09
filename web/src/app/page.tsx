@@ -16,8 +16,8 @@ import {
   estimateDcaRuns,
   parseDcaActivationConfig,
 } from '@/lib/dcaConfig';
-import { ShieldCheck, Sparkles, Cpu, Pause, Play, Trash2, Loader2, ExternalLink, Activity, Clock3, RotateCcw, CheckCircle2, XCircle } from 'lucide-react';
-import { parseUnits } from 'viem';
+import { Sparkles, Pause, Play, Trash2, Loader2, ExternalLink, Activity, Clock3, RotateCcw, CheckCircle2, XCircle } from 'lucide-react';
+import { formatDelegationExpiry, planSessionDelegation, serializeDelegationExpiry } from '@/lib/sessionDelegation';
 import { parseUsdcAmountToBaseUnits } from '@/lib/dcaConfig';
 import { parseIntervalHours } from '@/lib/intervalConfig';
 import type { IntervalPreset, SwapProvider } from '@/components/SimulationModal';
@@ -28,10 +28,6 @@ import { APP_VERSION, footerLinks } from './layout-config';
 import { friendlyError } from '@/lib/friendlyError';
 import { useQueryClient } from '@tanstack/react-query';
 
-// Cumulative USDC spend quota shared across every recipe for the same userAddress + keeper session key pair.
-
-const DEFAULT_SESSION_VALIDITY_MS = 30 * 24 * 60 * 60 * 1000;
-const MIN_SESSION_SPEND_HEADROOM = parseUnits('10', 6);
 const TX_SEND_MAX_RETRIES = 7;
 const TX_SEND_BASE_DELAY_MS = 1500;
 const TX_RETRY_MAX_DELAY_MS = 12000;
@@ -68,6 +64,7 @@ interface SessionSpendQuotaSnapshot {
 interface DelegationSetupResult {
   txHash: `0x${string}` | null;
   alreadyValid: boolean;
+  validUntil: string;
 }
 
 interface WalletReadyContext {
@@ -324,11 +321,12 @@ export default function Home() {
   const [lastActionAt, setLastActionAt] = useState<number>(0);
   const { isConnected, address } = useAccount();
   const chainId = useChainId();
-  const { switchChain } = useSwitchChain();
-  const publicClient = usePublicClient();
+  const { switchChainAsync } = useSwitchChain();
+  const publicClient = usePublicClient({ chainId: ARC_TESTNET_CHAIN_ID });
   const { writeContractAsync } = useWriteContract();
   const [runtimeKeeperSessionKeyAddress, setRuntimeKeeperSessionKeyAddress] = useState<`0x${string}` | null>(null);
   const [keeperAddressSyncWarning, setKeeperAddressSyncWarning] = useState<string>('');
+  const [configErrorMessage, setConfigErrorMessage] = useState('');
   const [runtimeSessionKeyRegistryAddress, setRuntimeSessionKeyRegistryAddress] = useState<`0x${string}` | null>(null);
   const [sessionKeyRegistrySyncWarning, setSessionKeyRegistrySyncWarning] = useState<string>('');
   const [delegationDataSource, setDelegationDataSource] = useState<'keeper-db' | 'memory-fallback' | 'unknown'>('unknown');
@@ -336,12 +334,7 @@ export default function Home() {
   const keeperSessionKeyAddress = isAddress(keeperSessionKeyAddressRaw)
     ? keeperSessionKeyAddressRaw
     : null;
-  const configErrorMessage =
-    keeperSessionKeyAddress || runtimeKeeperSessionKeyAddress
-      ? ''
-      : 'Unable to resolve keeper session key address from web/.env or keeper runtime health endpoint. Delegation is blocked until keeper is reachable and configuration is synced.';
-
-  const resolveKeeperSessionKeyAddress = async (): Promise<`0x${string}`> => {
+  const resolveKeeperSessionKeyAddress = useCallback(async (signal?: AbortSignal): Promise<`0x${string}`> => {
     try {
       const response = await fetch('/api/recipes', {
         method: 'POST',
@@ -349,6 +342,7 @@ export default function Home() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ action: 'keeperRuntimeConfig' }),
+        signal,
       });
 
       const data = (await response.json().catch(() => null)) as KeeperRuntimeConfigApiResponse | null;
@@ -357,7 +351,8 @@ export default function Home() {
         ? runtimeAddressCandidate
         : null;
 
-      if (runtimeAddress) {
+      if (response.ok && data?.success && runtimeAddress && !signal?.aborted) {
+        setConfigErrorMessage('');
         setRuntimeKeeperSessionKeyAddress(runtimeAddress);
 
         if (keeperSessionKeyAddress && keeperSessionKeyAddress.toLowerCase() !== runtimeAddress.toLowerCase()) {
@@ -375,14 +370,31 @@ export default function Home() {
       // Fallback to env-configured address below.
     }
 
+    if (signal?.aborted) throw signal.reason;
     if (keeperSessionKeyAddress) {
+      setConfigErrorMessage('');
       setRuntimeKeeperSessionKeyAddress(keeperSessionKeyAddress);
       setKeeperAddressSyncWarning('');
       return keeperSessionKeyAddress;
     }
 
-    throw new Error(configErrorMessage);
-  };
+    const message = 'Unable to resolve the keeper address. Check the keeper runtime or the configured fallback address.';
+    setConfigErrorMessage(message);
+    setRuntimeKeeperSessionKeyAddress(null);
+    throw new Error(message);
+  }, [keeperSessionKeyAddress]);
+
+  useEffect(() => {
+    if (!isConnected) {
+      setConfigErrorMessage('');
+      return;
+    }
+    const controller = new AbortController();
+    void resolveKeeperSessionKeyAddress(controller.signal).catch(() => {
+      // The resolver reports configuration failures and retries during wallet actions.
+    });
+    return () => controller.abort();
+  }, [isConnected, resolveKeeperSessionKeyAddress]);
 
   const resolveSessionKeyRegistryAddress = useCallback(async (): Promise<`0x${string}`> => {
     if (!publicClient) {
@@ -574,10 +586,10 @@ export default function Home() {
       );
     }
     if (chainId !== ARC_TESTNET_CHAIN_ID) {
-      if (!switchChain) {
+      if (!switchChainAsync) {
         throw new Error('Wallet does not support automatic network switching. Please switch to Arc Testnet (5042002).');
       }
-      await switchChain({ chainId: ARC_TESTNET_CHAIN_ID });
+      await switchChainAsync({ chainId: ARC_TESTNET_CHAIN_ID });
     }
     if (!publicClient) {
       throw new Error('Public client is not ready yet. Please wait a moment and retry.');
@@ -609,39 +621,29 @@ export default function Home() {
     });
 
     const nowSeconds = BigInt(Math.floor(Date.now() / 1000));
-    const isActive = permission.exists && !permission.revoked && permission.validUntil > nowSeconds;
-    // A key can stay "valid" while its cumulative spend quota is exhausted, which makes every
-    // keeper execution revert with ExceededSpendLimit(). Re-registering resets currentUsdcSpent.
-    const hasSpendHeadroom =
-      permission.maxUsdcSpendLimit === 0n ||
-      permission.maxUsdcSpendLimit - permission.currentUsdcSpent >= MIN_SESSION_SPEND_HEADROOM;
-    // The session spend quota is shared cumulatively across every recipe under this
-    // userAddress + keeper session key pair, so it must exactly match what the user selected.
-    const quotaMatchesRequest = permission.maxUsdcSpendLimit === requestedSpendLimitBaseUnits;
-
-    if (isActive && hasSpendHeadroom && quotaMatchesRequest) {
+    const plan = planSessionDelegation(permission, requestedSpendLimitBaseUnits, nowSeconds);
+    const validUntil = serializeDelegationExpiry(plan.validUntil);
+    if (plan.reuse) {
       return {
         txHash: null,
         alreadyValid: true,
+        validUntil,
       };
     }
 
-    if (isActive && quotaMatchesRequest === false) {
+    if (permission.exists && !permission.revoked && permission.validUntil > nowSeconds && permission.maxUsdcSpendLimit !== requestedSpendLimitBaseUnits) {
       setFeedbackMessage(
         'Selected session spending limit differs from the currently registered delegation. ' +
         'Renewing delegation now: this resets cumulative spend (currentUsdcSpent) back to 0 for this wallet + keeper session key.'
       );
     }
 
-    const validUntilMs = Date.now() + DEFAULT_SESSION_VALIDITY_MS;
-    const validUntilSeconds = BigInt(Math.floor(validUntilMs / 1000));
-
     const txHash = await sendContractWithRetry(
       {
         address: sessionKeyRegistryAddress,
         abi: SESSION_KEY_REGISTRY_ABI,
         functionName: 'registerSessionKey',
-        args: [configuredKeeperSessionKeyAddress, validUntilSeconds, requestedSpendLimitBaseUnits],
+        args: [configuredKeeperSessionKeyAddress, plan.validUntil, requestedSpendLimitBaseUnits],
         chainId: ARC_TESTNET_CHAIN_ID,
       },
       {
@@ -654,6 +656,7 @@ export default function Home() {
     return {
       txHash,
       alreadyValid: false,
+      validUntil,
     };
   };
 
@@ -874,7 +877,6 @@ export default function Home() {
         sessionKeyRegistryAddress,
       } = await ensureWalletReady();
       const selectedRecipeSnapshot = selectedRecipe;
-      const validUntil = new Date(Date.now() + DEFAULT_SESSION_VALIDITY_MS).toISOString();
 
       let normalizedDcaPayload:
         | {
@@ -965,6 +967,7 @@ export default function Home() {
         sessionKeyRegistryAddress,
         requestedSpendLimitBaseUnits
       );
+      const { validUntil } = delegationResult;
 
       const checkIntervalHours = parseIntervalHours(intervalHours);
 
@@ -1312,41 +1315,8 @@ export default function Home() {
     <div className="min-h-screen flex flex-col" style={{ background: 'var(--bg)' }}>
       <Navbar />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8 space-y-10">
-        {/* Hero Section */}
-        <div className="glass-card p-8 relative overflow-hidden">
-          <div className="absolute -right-10 -bottom-10 w-64 h-64 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
-          <div className="absolute -left-10 -top-10 w-64 h-64 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
-
-          <div className="relative z-10 space-y-4 max-w-3xl">
-            <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full text-xs font-semibold" style={{ background: 'var(--surface-muted)', border: '1px solid var(--border-strong)', color: 'var(--accent)' }}>
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>{t('heroBadge')}</span>
-            </div>
-
-            <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight leading-tight" style={{ color: 'var(--ink)' }}>
-              {t('heroTitle')} <span className="gradient-text">{t('heroTitleAccent')}</span>
-            </h1>
-
-            <p className="text-base leading-relaxed" style={{ color: 'var(--ink-2)' }}>
-              {t('heroDescription')}
-            </p>
-
-            <div className="flex flex-wrap gap-4 pt-2 text-xs font-mono" style={{ color: 'var(--muted)' }}>
-              <div className="flex items-center space-x-1.5">
-                <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                <span>{t('heroProxy')}</span>
-              </div>
-              <div className="flex items-center space-x-1.5">
-                <Cpu className="h-4 w-4 text-blue-400" />
-                <span>{t('heroSimulation')}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Recipe Catalog */}
-        <RecipeCatalog onSelectRecipe={(recipe) => setSelectedRecipe(recipe)} />
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-7 sm:px-6 sm:py-10 space-y-10">
+        <RecipeCatalog onConfigureRecipe={setSelectedRecipe} />
 
         <section className="glass-card overflow-hidden">
           {/* Section header */}
@@ -1445,7 +1415,7 @@ export default function Home() {
                   revoked:  { dot: 'bg-danger',                text: 'text-danger',   bg: 'rgba(235,87,87,0.06)',    border: 'rgba(235,87,87,0.15)' },
                   inactive: { dot: 'bg-subtle',                text: 'text-muted',    bg: 'var(--surface-inner)',    border: 'var(--border)' },
                 }[status] ?? { dot: 'bg-subtle', text: 'text-muted', bg: 'var(--surface-inner)', border: 'var(--border)' };
-                const isDisabled = !lifecycle || isRevoked || isUpdatingDelegation || isActivating || !keeperSessionKeyAddress;
+                const isDisabled = !isConnected || !lifecycle || isRevoked || isUpdatingDelegation || isActivating;
 
                 return (
                   <div key={recipe.id} className="rounded-xl p-4" style={{ background: statusConfig.bg, border: `1px solid ${statusConfig.border}` }}>
@@ -1474,7 +1444,7 @@ export default function Home() {
                           {lifecycle && (
                             <span className="flex items-center gap-1">
                               <Clock3 className="h-3 w-3" />
-                              {t('expires')}: {new Date(lifecycle.validUntil).toLocaleDateString(locale)}
+                              {t('expires')}: {formatDelegationExpiry(lifecycle.validUntil, locale)}
                             </span>
                           )}
                           {lifecycle?.checkIntervalHours && (

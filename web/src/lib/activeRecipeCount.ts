@@ -19,11 +19,13 @@ export function countActiveRecipes(recipes: RecipeSummary[], userAddress: string
   const activeIds = new Set<string>();
 
   for (const recipe of recipes) {
+    const expiry = recipe.delegationValidUntil ?? '';
+    // Values outside the ISO date range are stored as Unix seconds.
+    const expiryMs = /^\d{13,20}$/.test(expiry) ? Number(expiry) * 1000 : Date.parse(expiry);
     if (
       recipe.userAddress.toLowerCase() === wallet &&
       recipe.status === 'ACTIVE' &&
-      recipe.delegationValidUntil &&
-      Date.parse(recipe.delegationValidUntil) > nowMs
+      expiryMs > nowMs
     ) {
       activeIds.add(recipe.id);
     }

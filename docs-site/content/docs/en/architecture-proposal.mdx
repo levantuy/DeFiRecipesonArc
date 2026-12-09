@@ -40,7 +40,7 @@ Web client
   -> Arc Testnet
 ```
 
-The frontend lets users connect a wallet, create a delegation, and preview recipe simulations. The keeper orchestrates cron jobs, watches events, simulates transactions, and submits them only after a successful check. PostgreSQL stores job state, while a queue guarantees jobs don't run concurrently.
+The frontend lets users preview a recipe before connecting a wallet and configure it before activation. The keeper orchestrates cron jobs, watches events, simulates transactions, and submits them only after a successful check. PostgreSQL stores job state, while a queue guarantees jobs don't run concurrently.
 
 ## On-chain layer
 

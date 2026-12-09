@@ -1,13 +1,15 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { CheckCircle2, AlertTriangle, ArrowRight, ShieldAlert, X, CheckCheck, Loader2, Key } from 'lucide-react';
-import { useWriteContract, useWaitForTransactionReceipt, useReadContract } from 'wagmi';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { useConnectModal } from '@rainbow-me/rainbowkit';
+import { CheckCircle2, AlertTriangle, ArrowRight, ShieldAlert, X, CheckCheck, Loader2 } from 'lucide-react';
+import { useWriteContract, useWaitForTransactionReceipt } from 'wagmi';
 import { maxUint256 } from 'viem';
 import {
   DcaExecutionMode,
   estimateDcaRuns,
+  formatUsdcDecimal,
   formatUsdcBaseUnits,
   parseDcaActivationConfig,
   parseUsdcAmountToBaseUnits,
@@ -15,7 +17,7 @@ import {
 import { useLanguage } from '@/lib/i18n/LanguageProvider';
 import { en } from '@/lib/i18n/en';
 import { vi } from '@/lib/i18n/vi';
-import { parseIntervalHours } from '@/lib/intervalConfig';
+import { formatRecipeInterval, parseIntervalHours } from '@/lib/intervalConfig';
 
 export type RecipeType = 'AUTO_COMPOUNDER' | 'RECURRING_DCA';
 export type SwapProvider = 'ARC_APP_KIT_SWAP' | 'ARC_LIFI_SWAP' | 'LIFI_DIRECT' | 'CURVE_DIRECT' | 'CIRCLE_DIRECT';
@@ -62,9 +64,6 @@ export interface RecipeConfig {
   executionMode?: DcaExecutionMode;
   maxSlippageBps: number;
   estimatedGasUsdc: string;
-  expectedNetApy: string;
-  riskWarning: string;
-  routeSteps: string[];
   defaultIntervalHours?: number;
 }
 
@@ -93,32 +92,6 @@ const DCA_DEFAULT_TOTAL_BUDGET_USDC = '50';
 const DCA_DEFAULT_PER_EXECUTION_USDC = '5';
 const SHARED_EXECUTOR_PROXY_SPENDER = '0xcbd2de404cb02c45b8688883e4321f887a6f2fc2';
 export const DEFAULT_SESSION_SPEND_LIMIT_USDC = '500';
-
-// SessionKeyRegistry constants (Arc Testnet)
-const SESSION_KEY_REGISTRY = '0x8dA092254Fe83DeC49Cde856b2b68eB2BFb12ed9' as const;
-const KEEPER_EOA = '0xecd06D7a0191f74B9C1Fe007e02eD0B8ef32E866' as const;
-const SESSION_KEY_DEFAULT_DAYS = 365;
-
-const SESSION_KEY_REGISTRY_ABI = [
-  {
-    name: 'isValidSessionKey',
-    type: 'function' as const,
-    inputs: [{ name: 'user', type: 'address' }, { name: 'keeper', type: 'address' }],
-    outputs: [{ name: '', type: 'bool' }],
-    stateMutability: 'view' as const,
-  },
-  {
-    name: 'registerSessionKey',
-    type: 'function' as const,
-    inputs: [
-      { name: 'keeper', type: 'address' },
-      { name: 'validUntil', type: 'uint64' },
-      { name: 'maxSpendLimit', type: 'uint256' },
-    ],
-    outputs: [],
-    stateMutability: 'nonpayable' as const,
-  },
-] as const;
 
 interface SimulationModalProps {
   isOpen: boolean;
@@ -161,6 +134,17 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
   isConfirming = false,
 }) => {
   const { lang, t } = useLanguage();
+  const { openConnectModal } = useConnectModal();
+  const reduceMotion = useReducedMotion();
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!isOpen) return;
+    const opener = document.activeElement;
+    titleRef.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [isOpen]);
   const dictionary = lang === 'vi' ? vi : en;
   const [maxSlippageBps, setMaxSlippageBps] = useState(recipe?.maxSlippageBps ?? 50);
   const [sessionSpendLimitUsdc, setSessionSpendLimitUsdc] = useState(DEFAULT_SESSION_SPEND_LIMIT_USDC);
@@ -180,31 +164,6 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
 
   const { writeContract, data: approveTxHash } = useWriteContract();
   const { isLoading: isApproveConfirming, isSuccess: isApproveConfirmed } = useWaitForTransactionReceipt({ hash: approveTxHash });
-
-  // Session key state
-  const [registerSessionKeyTxHash, setRegisterSessionKeyTxHash] = useState<`0x${string}` | undefined>(undefined);
-  const [isRegisteringSessionKey, setIsRegisteringSessionKey] = useState(false);
-  const { writeContract: writeSessionKeyContract, data: sessionKeyTxHash } = useWriteContract();
-  const { isLoading: isSessionKeyConfirming, isSuccess: isSessionKeyConfirmed } = useWaitForTransactionReceipt({ hash: registerSessionKeyTxHash });
-
-  // Track sessionKeyTxHash for receipt watching
-  useEffect(() => {
-    if (sessionKeyTxHash) setRegisterSessionKeyTxHash(sessionKeyTxHash);
-  }, [sessionKeyTxHash]);
-
-  // handleRegisterSessionKey — defined here, refetchSessionKey used below after isDcaRecipe
-  const handleRegisterSessionKey = () => {
-    if (!connectedAddress) return;
-    setIsRegisteringSessionKey(true);
-    const validUntil = BigInt(Math.floor(Date.now() / 1000) + SESSION_KEY_DEFAULT_DAYS * 86400);
-    const maxSpendLimit = BigInt(Math.round(parseFloat(sessionSpendLimitUsdc || DEFAULT_SESSION_SPEND_LIMIT_USDC) * 1_000_000));
-    writeSessionKeyContract({
-      address: SESSION_KEY_REGISTRY,
-      abi: SESSION_KEY_REGISTRY_ABI,
-      functionName: 'registerSessionKey',
-      args: [KEEPER_EOA, validUntil, maxSpendLimit],
-    });
-  };
 
   // After approve confirmed — refresh allowance check and mark spender approved
   useEffect(() => {
@@ -226,7 +185,7 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
     stateMutability: 'nonpayable' as const,
   }] as const;
 
-  const handleApprove = (spender: `0x${string}`, amountBaseUnits: string) => {
+  const handleUnlimitedApproval = (spender: `0x${string}`) => {
     setApprovingSpender(spender.toLowerCase());
     writeContract({
       address: USDC_ADDRESS,
@@ -234,7 +193,6 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
       functionName: 'approve',
       args: [spender, maxUint256],
     });
-    void amountBaseUnits; // suppress unused warning — we approve maxUint256
   };
 
   useEffect(() => {
@@ -254,23 +212,6 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
 
   const isDcaRecipe = recipe?.recipeType === 'RECURRING_DCA';
 
-  // Session key read — placed after isDcaRecipe to avoid "used before declaration" error
-  const { data: isSessionKeyValid, refetch: refetchSessionKey } = useReadContract({
-    address: SESSION_KEY_REGISTRY,
-    abi: SESSION_KEY_REGISTRY_ABI,
-    functionName: 'isValidSessionKey',
-    args: connectedAddress ? [connectedAddress, KEEPER_EOA] : undefined,
-    query: { enabled: Boolean(connectedAddress) && isDcaRecipe },
-  });
-
-  // After session key confirmed — refetch
-  useEffect(() => {
-    if (isSessionKeyConfirmed) {
-      setIsRegisteringSessionKey(false);
-      void refetchSessionKey();
-    }
-  }, [isSessionKeyConfirmed, refetchSessionKey]);
-
   let sessionSpendLimitValidationError: string | null = null;
   try {
     parseUsdcAmountToBaseUnits(sessionSpendLimitUsdc, 'Session spending limit');
@@ -279,11 +220,11 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
   }
   let dcaValidationError: string | null = null;
   let estimatedRuns: bigint = 0n;
-  let intervalValidationError: string | null = null;
+  let parsedIntervalHours: number | null = null;
   try {
-    parseIntervalHours(intervalHours);
-  } catch (error: unknown) {
-    intervalValidationError = error instanceof Error ? error.message : 'Invalid interval.';
+    parsedIntervalHours = parseIntervalHours(intervalHours);
+  } catch {
+    // Keep the estimate unavailable while the user edits an incomplete or invalid interval.
   }
   let sessionQuotaError: string | null = null;
 
@@ -305,6 +246,11 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
       dcaValidationError = error instanceof Error ? error.message : t('invalidDcaConfig');
     }
   }
+
+  const spanHours = parsedIntervalHours !== null && estimatedRuns > 0n
+    ? (estimatedRuns - 1n) * BigInt(parsedIntervalHours)
+    : null;
+  const spanLabel = spanHours === null ? t('na') : formatRecipeInterval(spanHours, lang);
 
   const runAllowanceCheck = useCallback(async () => {
     if (!recipe || !onCheckDcaAllowance || !isDcaRecipe || executionMode !== 'PULL' || !connectedAddress) {
@@ -376,7 +322,27 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
     <AnimatePresence>
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md sm:p-6">
         <motion.div
-          initial={{ opacity: 0, scale: 0.95 }}
+          role="dialog" aria-modal="true" aria-labelledby="recipe-setup-title"
+          onKeyDown={event => {
+            if (!event.currentTarget.contains(event.target as Node)) return;
+            if (event.key === 'Escape' && !isConfirming) {
+              event.stopPropagation();
+              onClose();
+            }
+            if (event.key === 'Tab') {
+              const controls = event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href]');
+              const first = controls[0];
+              const last = controls[controls.length - 1];
+              if (event.shiftKey && (event.target === first || event.target === titleRef.current)) {
+                event.preventDefault();
+                last?.focus();
+              } else if (!event.shiftKey && event.target === last) {
+                event.preventDefault();
+                first?.focus();
+              }
+            }
+          }}
+          initial={reduceMotion ? false : { opacity: 0, scale: 0.98 }}
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.95 }}
           className="glass-modal flex max-h-[calc(100dvh-2rem)] min-h-0 w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-blue-500/30 shadow-2xl"
@@ -387,14 +353,14 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
                 <CheckCircle2 className="h-4 w-4" style={{ color: 'var(--success)' }} />
               </div>
               <div>
-                <h3 className="display text-sm font-semibold text-ink">{t('modalTitle')}</h3>
+                <h2 ref={titleRef} tabIndex={-1} id="recipe-setup-title" className="display text-lg font-semibold text-ink">{t('configureRecipe')}</h2>
                 <p className="text-[11px]" style={{ color: 'var(--subtle)' }}>
                   {recipe.recipeType === 'AUTO_COMPOUNDER' ? t('recipeAutoCompounderName') : t('recipeDcaName')}
                 </p>
               </div>
             </div>
-            <button type="button" onClick={onClose} disabled={isConfirming}
-              className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors disabled:opacity-40"
+            <button type="button" onClick={onClose} disabled={isConfirming} aria-label={t('closeDialog')}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40"
               onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = 'var(--surface)'; }}
               onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = ''; }}
               style={{ color: 'var(--muted)' }}>
@@ -402,15 +368,15 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto overscroll-contain px-6 py-4">
+          <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
             <div className="grid gap-4 xl:grid-cols-[1.2fr_0.8fr]">
-              <div className="space-y-4">
+              <div className="min-w-0 space-y-4">
                 {/* Swap Provider Selector — shown only for DCA recipe, right at the top */}
                 {isDcaRecipe && (
-                  <div className="rounded-xl border border-blue-700/50 bg-blue-950/30 p-4 space-y-3">
+                  <div className="rounded-xl border border-border bg-surface-muted p-4 space-y-3">
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold uppercase tracking-wider text-blue-300">Swap Provider</span>
-                      <span className="rounded-full border border-blue-700/60 bg-blue-900/40 px-2 py-0.5 text-[10px] font-mono text-blue-300">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-ink">{t('swapProvider')}</span>
+                      <span className="rounded-full border border-border-strong bg-surface-inner px-2 py-0.5 text-[10px] font-mono text-muted">
                         {selectedSwapProvider}
                       </span>
                     </div>
@@ -420,26 +386,27 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
                           key={opt.value}
                           type="button"
                           onClick={() => setSelectedSwapProvider(opt.value)}
+                          aria-pressed={selectedSwapProvider === opt.value}
                           className={`flex items-start gap-3 rounded-xl border px-3 py-2.5 text-left transition-all ${
                             selectedSwapProvider === opt.value
-                              ? 'border-blue-500 bg-blue-900/50 ring-1 ring-blue-500/30'
-                              : 'border-slate-700 bg-slate-900/60 hover:border-slate-500 hover:bg-slate-800/60'
+                              ? 'border-accent bg-card'
+                              : 'border-border bg-surface-inner hover:border-border-strong'
                           }`}
                         >
                           <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${
                             selectedSwapProvider === opt.value
-                              ? 'border-blue-400 bg-blue-400'
-                              : 'border-slate-600 bg-transparent'
+                              ? 'border-accent bg-accent'
+                              : 'border-border-strong bg-transparent'
                           }`}>
                             {selectedSwapProvider === opt.value && (
-                              <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                              <span className="h-1.5 w-1.5 rounded-full bg-accent-fg" />
                             )}
                           </span>
                           <div className="min-w-0">
-                            <div className={`text-xs font-semibold ${selectedSwapProvider === opt.value ? 'text-white' : 'text-slate-300'}`}>
+                            <div className="text-sm font-semibold text-ink">
                               {opt.label}
                             </div>
-                            <div className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+                            <div className="mt-0.5 text-xs leading-relaxed text-muted">
                               {opt.description}
                             </div>
                           </div>
@@ -485,6 +452,8 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
                     </div>
                     <input
                       type="range"
+                      aria-label={t('maxSlippage')}
+                      aria-valuetext={`${(maxSlippageBps / 100).toFixed(2)}%`}
                       min={10}
                       max={100}
                       step={5}
@@ -500,6 +469,7 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
                     <input
                       type="text"
                       inputMode="decimal"
+                      aria-label={t('sessionSpendLimitLabel')}
                       value={sessionSpendLimitUsdc}
                       onChange={(event) => setSessionSpendLimitUsdc(event.target.value)}
                       placeholder={t('sessionSpendLimitPlaceholder')}
@@ -514,30 +484,32 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
                   </div>
                   <div>
                     <div className="mb-1 flex items-center justify-between text-xs" style={{ color: 'var(--muted)' }}>
-                      <span>Interval Hours</span>
-                      <span className="font-mono text-emerald-400">{intervalHours || 'Not set'}</span>
+                      <label htmlFor="recipe-interval-hours">{t('intervalHoursLabel')}</label>
                     </div>
                     <input
                       type="text"
                       inputMode="numeric"
+                      id="recipe-interval-hours"
+                      aria-describedby="recipe-interval-hint"
+                      aria-invalid={parsedIntervalHours === null}
                       value={intervalHours}
                       onChange={(event) => {
                         setIntervalPreset('CUSTOM');
                         setIntervalHours(event.target.value);
                       }}
-                      placeholder="Enter interval in hours"
-                      className="surface-input w-full px-3 py-2 text-sm"
+                      className="surface-input w-full px-3 py-2 text-sm aria-[invalid=true]:border-danger"
                     />
                     <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
                       {([
-                        ['DAILY', 'Daily: 24 hours', '24'],
-                        ['WEEKLY', 'Weekly: 168 hours', '168'],
-                        ['MONTHLY', 'Monthly: 720 hours', '720'],
-                        ['CUSTOM', 'Custom', intervalHours],
+                        ['DAILY', formatRecipeInterval(24, lang), '24'],
+                        ['WEEKLY', formatRecipeInterval(168, lang), '168'],
+                        ['MONTHLY', formatRecipeInterval(720, lang), '720'],
+                        ['CUSTOM', t('customInterval'), intervalHours],
                       ] as const).map(([preset, label, value]) => (
                         <button
                           key={preset}
                           type="button"
+                          aria-pressed={intervalPreset === preset}
                           onClick={() => {
                             setIntervalPreset(preset);
                             if (preset !== 'CUSTOM') setIntervalHours(value);
@@ -553,8 +525,9 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
                         </button>
                       ))}
                     </div>
-                    <div className="mt-1 text-[11px]" style={{ color: 'var(--subtle)' }}>Use a whole number from 1 to 720 hours.</div>
-                    {intervalValidationError ? <div className="mt-2 rounded-lg border border-rose-800/70 bg-rose-950/40 px-3 py-2 text-[11px] text-rose-300">{intervalValidationError}</div> : null}
+                    <p id="recipe-interval-hint" className="mt-1 text-xs text-muted" aria-live="polite">
+                      {t(parsedIntervalHours === null ? 'intervalRangeError' : 'intervalRangeHint')}
+                    </p>
                   </div>
                   {isDcaRecipe ? (
                     <div>
@@ -565,6 +538,7 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
                       <input
                         type="text"
                         value={totalDcaBudgetUsdc}
+                        aria-label={t('totalDcaBudget')}
                         onChange={(event) => setTotalDcaBudgetUsdc(event.target.value)}
                         placeholder={t('totalPlaceholder')}
                         className="surface-input w-full px-3 py-2 text-sm"
@@ -576,6 +550,7 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
                       <input
                         type="text"
                         value={perExecutionUsdc}
+                        aria-label={t('perExecution')}
                         onChange={(event) => setPerExecutionUsdc(event.target.value)}
                         placeholder={t('perExecutionPlaceholder')}
                         className="surface-input w-full px-3 py-2 text-sm"
@@ -585,17 +560,17 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
                       </div>
                       <div className="mt-2 rounded-lg border px-3 py-2 text-xs" style={{ borderColor: 'var(--border)', background: 'var(--surface-inner)', color: 'var(--ink-2)' }}>
                         {t('estimatedRuns')}: <span className="font-mono text-emerald-400">{estimatedRuns.toString()}</span>
-                        <div>Estimated total duration: <span className="font-mono text-emerald-400">{estimatedRuns > 0n ? (Number(estimatedRuns) - 1) * Number(intervalHours || 0) : 0} hours</span></div>
+                        <div>{t('purchaseSpan')} · <span className="mono text-ink">{spanLabel}</span></div>
                       </div>
                       {sessionQuotaError ? <div className="mt-2 rounded-lg border px-3 py-2 text-[11px]" style={{ borderColor: 'rgba(235,87,87,0.30)', background: 'var(--danger-bg)', color: 'var(--danger)' }}>{sessionQuotaError}</div> : null}
-                      {estimatedRuns > 0n && (Number(estimatedRuns) - 1) * Number(intervalHours || 0) > 30 * 24 * 0.9 ? <div className="mt-2 rounded-lg border px-3 py-2 text-[11px]" style={{ borderColor: 'rgba(242,153,74,0.30)', background: 'var(--warning-bg)', color: 'var(--warning)' }}>The session key may expire before the DCA completes. The session key will not be renewed automatically.</div> : null}
+                      {spanHours !== null && spanHours > 648n && <div className="mt-2 rounded-lg border px-3 py-2 text-xs" style={{ borderColor: 'var(--border)', background: 'var(--warning-bg)', color: 'var(--ink)' }}>{t('sessionExpiryHint')}</div>}
                       {dcaValidationError ? (
                         <div className="mt-2 rounded-lg border px-3 py-2 text-[11px]" style={{ borderColor: 'rgba(235,87,87,0.30)', background: 'var(--danger-bg)', color: 'var(--danger)' }}>
                           {dcaValidationError}
                         </div>
                       ) : null}
                       <div className="mt-2 rounded-lg border px-3 py-2 text-[11px]" style={{ borderColor: 'rgba(var(--accent-rgb),0.20)', background: 'rgba(var(--accent-rgb),0.06)', color: 'var(--ink-2)' }}>
-                        {t('allowancePolicy')} SharedExecutorProxy {SHARED_EXECUTOR_PROXY_SPENDER}.
+                        {t('allowancePolicy')} SharedExecutorProxy <span className="break-all">{SHARED_EXECUTOR_PROXY_SPENDER}</span>.
                       </div>
                       {/* Allowance precheck panel */}
                       <div className="rounded-xl border p-3 space-y-2.5" style={{ borderColor: 'rgba(172,198,233,0.20)', background: 'rgba(172,198,233,0.04)' }}>
@@ -638,12 +613,12 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
                                       {!isEnough && !wasApproved ? (
                                         <button type="button"
                                           disabled={isThisApproving || isApproveConfirming}
-                                          onClick={() => handleApprove(spender, required.toString())}
+                                          onClick={() => handleUnlimitedApproval(spender)}
                                           className="flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-60"
                                           style={{ color: 'var(--ink)', background: 'rgba(var(--accent-rgb),0.15)', border: '1px solid rgba(var(--accent-rgb),0.25)' }}>
                                           {isThisApproving || (isApproveConfirming && approvingSpender === spender.toLowerCase())
-                                            ? <><Loader2 className="h-3 w-3 animate-spin" /> Approving…</>
-                                            : 'Approve USDC'}
+                                            ? <><Loader2 className="h-3 w-3 animate-spin" /> {t('approvingUsdc')}</>
+                                            : t('unlimitedApproval')}
                                         </button>
                                       ) : (
                                         <span className="flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold"
@@ -680,50 +655,17 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
               </div>
 
               <div className="space-y-3">
-                {/* Session Key status */}
-                {isDcaRecipe && connectedAddress && isSessionKeyValid === false ? (
-                  <div className="rounded-xl border p-4 space-y-3" style={{ borderColor: 'rgba(167,139,250,0.30)', background: 'rgba(109,40,217,0.10)' }}>
-                    <div className="flex items-center gap-2">
-                      <Key className="h-4 w-4 shrink-0" style={{ color: '#a78bfa' }} />
-                      <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: '#c4b5fd' }}>Keeper Authorization Required</span>
-                    </div>
-                    <p className="text-xs leading-relaxed" style={{ color: '#ddd6fe' }}>
-                      Register a <span className="mono" style={{ color: 'var(--ink)' }}>Session Key</span> once to authorize the keeper to execute DCA on your behalf.
-                    </p>
-                    <div className="rounded-lg border px-3 py-2 mono text-[10px] space-y-1" style={{ borderColor: 'rgba(167,139,250,0.20)', background: 'rgba(109,40,217,0.15)', color: '#c4b5fd' }}>
-                      <div>Keeper: <span style={{ color: 'var(--ink)' }}>{KEEPER_EOA.slice(0, 14)}…{KEEPER_EOA.slice(-6)}</span></div>
-                      <div>Valid: <span style={{ color: 'var(--ink)' }}>{SESSION_KEY_DEFAULT_DAYS} days</span></div>
-                      <div>Max spend: <span style={{ color: 'var(--ink)' }}>{sessionSpendLimitUsdc || DEFAULT_SESSION_SPEND_LIMIT_USDC} USDC</span></div>
-                    </div>
-                    <button type="button" disabled={isRegisteringSessionKey || isSessionKeyConfirming}
-                      onClick={handleRegisterSessionKey}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition-all disabled:cursor-not-allowed disabled:opacity-60"
-                      style={{ background: 'linear-gradient(135deg, #7c3aed, #6d28d9)' }}>
-                      {isRegisteringSessionKey || isSessionKeyConfirming
-                        ? <><Loader2 className="h-4 w-4 animate-spin" /> Registering…</>
-                        : <><Key className="h-4 w-4" /> Register Session Key</>}
-                    </button>
-                  </div>
-                ) : isDcaRecipe && connectedAddress && isSessionKeyValid === true ? (
-                  <div className="flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs" style={{ borderColor: 'rgba(111,207,151,0.25)', background: 'rgba(111,207,151,0.08)', color: 'var(--success)' }}>
-                    <CheckCheck className="h-4 w-4 shrink-0" />
-                    <span>Session key active — execution authorized</span>
-                  </div>
-                ) : null}
-
                 {/* Quick summary stats */}
                 <div className="rounded-xl border p-4 space-y-3" style={{ borderColor: 'var(--border)', background: 'var(--surface-inner)' }}>
                   <div className="mono text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--subtle)' }}>{t('quickSummary')}</div>
                   <div className="grid grid-cols-2 gap-2">
                     <div className="rounded-lg border p-3" style={{ borderColor: 'var(--border)', background: 'rgba(172,198,233,0.05)' }}>
-                      <div className="text-[10px] uppercase tracking-wider mb-1" style={{ color: 'var(--subtle)' }}>{t('estimatedKeeperGas')}</div>
-                      <div className="mono font-bold text-sm" style={{ color: 'var(--accent)' }}>~{recipe.estimatedGasUsdc}</div>
-                      <div className="mono text-[10px]" style={{ color: 'var(--subtle)' }}>USDC / run</div>
+                      <div className="text-[10px] uppercase tracking-wider mb-1" style={{ color: 'var(--subtle)' }}>{t('estimatedFeePerRun')}</div>
+                      <div className="mono font-bold text-sm" style={{ color: 'var(--accent)' }}>{formatUsdcDecimal(recipe.estimatedGasUsdc, { locale: lang })} USDC</div>
                     </div>
                     <div className="rounded-lg border p-3" style={{ borderColor: 'var(--border)', background: 'rgba(111,207,151,0.05)' }}>
-                      <div className="text-[10px] uppercase tracking-wider mb-1" style={{ color: 'var(--subtle)' }}>{t('expectedNetYield')}</div>
-                      <div className="mono font-bold text-sm" style={{ color: 'var(--success)' }}>{recipe.expectedNetApy}</div>
-                      <div className="mono text-[10px]" style={{ color: 'var(--subtle)' }}>estimated</div>
+                      <div className="text-[10px] uppercase tracking-wider mb-1" style={{ color: 'var(--subtle)' }}>{t('intervalLabel')}</div>
+                      <div className="mono font-bold text-sm text-ink">{parsedIntervalHours === null ? t('na') : formatRecipeInterval(parsedIntervalHours, lang)}</div>
                     </div>
                   </div>
                   {isDcaRecipe && estimatedRuns > 0n && (
@@ -731,16 +673,10 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
                       <div className="rounded-lg border p-3" style={{ borderColor: 'var(--border)', background: 'var(--surface-inner)' }}>
                         <div className="text-[10px] uppercase tracking-wider mb-1" style={{ color: 'var(--subtle)' }}>{t('estimatedRuns')}</div>
                         <div className="mono font-bold text-sm" style={{ color: 'var(--ink)' }}>{estimatedRuns.toString()}</div>
-                        <div className="mono text-[10px]" style={{ color: 'var(--subtle)' }}>executions</div>
                       </div>
                       <div className="rounded-lg border p-3" style={{ borderColor: 'var(--border)', background: 'var(--surface-inner)' }}>
-                        <div className="text-[10px] uppercase tracking-wider mb-1" style={{ color: 'var(--subtle)' }}>Duration</div>
-                        <div className="mono font-bold text-sm" style={{ color: 'var(--ink)' }}>
-                          {Math.round((Number(estimatedRuns) - 1) * Number(intervalHours || 0) / 24)}d
-                        </div>
-                        <div className="mono text-[10px]" style={{ color: 'var(--subtle)' }}>
-                          {(Number(estimatedRuns) - 1) * Number(intervalHours || 0)}h total
-                        </div>
+                        <div className="text-[10px] uppercase tracking-wider mb-1 text-subtle">{t('purchaseSpan')}</div>
+                        <div className="mono break-words text-sm font-bold text-ink">{spanLabel}</div>
                       </div>
                     </div>
                   )}
@@ -791,9 +727,13 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
               </button>
               <button
                 type="button"
-                disabled={isConfirming || Boolean(sessionSpendLimitValidationError) || Boolean(intervalValidationError) || Boolean(isDcaRecipe && (dcaValidationError || sessionQuotaError))}
+                disabled={isConfirming || (connectedAddress ? parsedIntervalHours === null || Boolean(sessionSpendLimitValidationError || (isDcaRecipe && (dcaValidationError || sessionQuotaError))) : !openConnectModal)}
                 onClick={async (event) => {
                   event.stopPropagation();
+                  if (!connectedAddress) {
+                    openConnectModal?.();
+                    return;
+                  }
                   const clampedSlippage = Math.min(100, Math.max(10, maxSlippageBps));
                   const payload: {
                     maxSlippageBps: number;
@@ -845,9 +785,9 @@ export const SimulationModal: React.FC<SimulationModalProps> = ({
 
                   await onConfirm(payload);
                 }}
-                className="pointer-events-auto rounded-xl bg-gradient-to-r from-blue-600 to-emerald-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-500/20 transition-all hover:from-blue-500 hover:to-emerald-400 disabled:cursor-not-allowed disabled:opacity-70"
+                className="recipe-primary disabled:cursor-not-allowed disabled:opacity-70"
               >
-                {isConfirming ? t('activating') : t('oneClickActivate')}
+                {isConfirming ? t('activating') : t(connectedAddress ? 'oneClickActivate' : 'connectToActivate')}
               </button>
             </div>
           </div>

@@ -37,6 +37,11 @@ test('counts unique active, unexpired subscriptions for the connected wallet onl
   assert.equal(countActiveRecipes([], wallet, now), 0);
 });
 
+test('counts a reused delegation whose uint64 expiry exceeds the ISO calendar range', () => {
+  const longLived = recipe('external', { delegationValidUntil: '18446744073709551615' });
+  assert.equal(countActiveRecipes([longLived], wallet, now), 1);
+});
+
 test('the count is independent of execution history and drops when authorization expires', () => {
   const recipes = Array.from({ length: 12 }, (_, index) => recipe(String(index)));
   assert.equal(countActiveRecipes(recipes, wallet, now), 12);

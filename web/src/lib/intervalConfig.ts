@@ -1,6 +1,16 @@
 export const MIN_INTERVAL_HOURS = 1;
 export const MAX_INTERVAL_HOURS = 720;
 
+export function formatRecipeInterval(hours: number | bigint, locale: string): string {
+  const hourCount = BigInt(hours);
+  const wholeDays = hourCount > 0n && hourCount % 24n === 0n;
+  return new Intl.NumberFormat(locale, {
+    style: 'unit',
+    unit: wholeDays ? 'day' : 'hour',
+    unitDisplay: 'long',
+  }).format(wholeDays ? hourCount / 24n : hourCount);
+}
+
 export function parseIntervalHours(value: unknown, fieldName = 'Interval Hours'): number {
   if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) {
     throw new Error(`${fieldName} is required.`);

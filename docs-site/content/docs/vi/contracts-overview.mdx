@@ -254,14 +254,11 @@ Nếu gom hết vào một contract duy nhất, code sẽ rất khó kiểm soá
 
 Khi recipe Auto-Compounder chạy, logic sẽ đi qua các contract theo chiều này:
 
-1. Keeper kiểm tra phần thưởng tích lũy
+1. Keeper kiểm tra phần thưởng khả dụng của ví và bỏ qua lượt chạy nếu số thưởng bằng 0
 2. Keeper tạo request thực thi
 3. `SharedExecutorProxy` xác nhận session key còn hiệu lực
 4. `RecipeGuardrail` xác nhận protocol, selector và slippage hợp lệ
-5. `SharedExecutorProxy` gọi Arc Lending để claim reward
-6. `SharedExecutorProxy` gọi App Kit Swap để swap token reward thành USDC
-7. `SharedExecutorProxy` nạp USDC lại vào lending
-8. Record/emit event để dashboard hiển thị trạng thái
+5. Lời gọi đích là `claimRewardsForUser(address)` trên hợp đồng cho vay đã cấu hình
 
 Trong ví dụ này, user không phải rút tiền ra tay hoặc giao dịch thủ công. Mọi bước đều theo cơ chế uỷ quyền và kiểm soát an ninh.
 
