@@ -1,0 +1,16 @@
+# Preserve upstream bytes for the Superpowers skill hashes and Bash helpers.
+brainstorming/** text eol=lf
+diagnosing-superpowers/** text eol=lf
+dispatching-parallel-agents/** text eol=lf
+executing-plans/** text eol=lf
+finishing-a-development-branch/** text eol=lf
+receiving-code-review/** text eol=lf
+requesting-code-review/** text eol=lf
+subagent-driven-development/** text eol=lf
+systematic-debugging/** text eol=lf
+test-driven-development/** text eol=lf
+using-git-worktrees/** text eol=lf
+using-superpowers/** text eol=lf
+verification-before-completion/** text eol=lf
+writing-plans/** text eol=lf
+writing-skills/** text eol=lf

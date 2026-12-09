@@ -68,6 +68,8 @@ Thumbs.db
 *.swo
 
 # Gemini & Agent Artifacts
+/.superpowers/
+/.worktrees/
 .gemini/
 keeper/node_modules/*
 
