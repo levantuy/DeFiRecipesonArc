@@ -41,7 +41,7 @@ Phần **Lời thoại** có thể đọc trực tiếp. Phần **Trình chiếu
 
 **Lời thoại:**
 
-Xin chào anh Teddzy, anh Lecter và toàn thể mọi người tham gia event ngày hôm nay.
+Xin chào anh Teddzy, Lecter và toàn thể mọi người tham gia event ngày hôm nay.
 
 Mình là Tùy, một nhà phát triển phần mềm và đến nay mình đã có khoảng 15 năm làm việc trong lĩnh vực CNTT.
 
